@@ -1,5 +1,9 @@
 assets:
   dtbs:
-    update: true
+    # The gadget installs dtbs/ in its firmware partitions, which are not
+    # mounted: snapd cannot update them at kernel refresh, and update: true
+    # makes every refresh fail.
+    # TODO: back to update: true once snapd mounts the partition to update it.
+    update: false
     content:
       - dtbs/
