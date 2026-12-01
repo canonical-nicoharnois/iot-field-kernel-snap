@@ -1,0 +1,20 @@
+# Platforms of the kernel.img FIT image, one configuration each.
+#
+# platform: the --platform name of the gadget snap, without -secure. U-Boot
+#   boots the configuration conf-<platform>, with the overlays
+#   conf-<platform>_<overlay file name>.
+# base device tree and overlay directories: in dtbs/mediatek/ of this snap.
+#   Every .dtbo of the overlay directories gets a configuration.
+#
+# Keep in sync with the platforms of the gadget (genio.conf).
+#
+# platform            base device tree                  overlay directories
+genio-350-evk         mt8365-evk.dtb                    mt8365-evk mt8365
+genio-510-evk         mt8370-genio-510-evk.dtb          genio-510-evk mt8370
+genio-520-evk         mt8391-genio-720-evk.dtb          genio-720-evk mt8391
+genio-520-evk-ufs     mt8391-genio-720-evk.dtb          genio-720-evk mt8391
+genio-700-evk         mt8390-genio-700-evk.dtb          genio-700-evk mt8390
+genio-720-evk         mt8391-genio-720-evk.dtb          genio-720-evk mt8391
+genio-720-evk-ufs     mt8391-genio-720-evk.dtb          genio-720-evk mt8391
+genio-1200-evk        mt8395-genio-1200-evk.dtb         genio-1200-evk mt8395
+genio-1200-evk-ufs    mt8395-genio-1200-evk-ufs.dtb     genio-1200-evk mt8395

@@ -8,16 +8,25 @@ description: |
   create an Ubuntu Core 24 image for the MediaTek Genio family (Genio 350,
   510/520, 700, 720 and 1200 EVKs).
 
-  The kernel and initrd are provided as a single unified kernel image which is
-  booted through the EBBR flow of the board: BL2 and BL31 (TF-A) hand over to
-  OP-TEE and then to U-Boot, which locates the EFI loader on the ESP.
+  The kernel and initrd are provided as a unified kernel image (UKI), shipped
+  inside a FIT image (kernel.img) together with the device trees of the Genio
+  EVKs. BL2 and BL31 (TF-A) hand over to OP-TEE and then to U-Boot, which loads
+  kernel.img:
+  - with secure boot, U-Boot checks the FIT signatures and boots the UKI with
+    bootm, which hands it over to the U-Boot EFI loader, and the device tree
+    and overlays of the FIT;
+  - without, U-Boot copies the UKI out of the FIT and boots it with bootefi and
+    the device tree of the firmware partition.
 
-  The unified kernel image is signed, and the certificate of the key that signed
-  it is shipped as uefi.crt so that it can be enrolled in the board's firmware.
-  By default that key is generated during the build and thrown away; put a key
+  The UKI is signed, and so is the kernel inside it: the systemd-stub of the
+  UKI loads the kernel through the firmware, which checks it too. The
+  certificate of that key is shipped as uefi.crt, for the UEFI db of U-Boot. By
+  default that key is generated during the build and thrown away; put a key
   pair in the signing-keys/ directory next to this recipe to sign with your own.
-  The board only enforces the signature if U-Boot is built with EFI secure boot
-  and the certificate is in its variable store.
+  The FIT image is signed with the FIT keys of signing-keys/, or by default with
+  the MediaTek example keys, which the gadget snap also uses by default. The
+  board only enforces the signatures if U-Boot is built with secure boot, the
+  FIT public keys in its device tree and the certificate in its UEFI db.
 
   Full disk encryption is handled by snapd (2.72 or later) without any FDE hook:
   snapd seals the disk keys in the secure world at install time and
@@ -26,11 +35,10 @@ description: |
   be built into the OP-TEE firmware flashed on the board as an early TA, which is
   the case on the Genio EVKs running MediaTek's Ubuntu Core firmware.
 
-  The MediaTek device trees are shipped under dtbs/: the base board trees plus
-  the overlays that come with them (camera, display, audio, APU). Note that 
-  these are not what the board boots with. U-Boot takes the device tree from
-  the firmware partition and passes it to the EFI loader, so they serve as 
-  the reference copy for the gadget and for runtime overlay tooling. 
+  The MediaTek device trees are also shipped under dtbs/: the base board trees
+  plus the overlays that come with them (camera, display, audio, APU). The
+  gadget copies them to the firmware partition, where U-Boot takes them
+  without secure boot; they also serve runtime overlay tooling.
 
   This snapcraft.yaml is licensed under CC-BY-SA-4.0
 
@@ -77,6 +85,7 @@ parts:
   #
   # The source is Canonical's public linux-mtk noble tree.
   kernel:
+    after: [signing]
     plugin: kernel
     source: https://git.launchpad.net/~canonical-kernel/ubuntu/+source/linux-mtk/+git/noble
     source-type: git
@@ -95,10 +104,25 @@ parts:
     build-packages:
       - ccache
       - dwarves
+      - sbsigntool
     build-environment:
       - PATH: "/usr/lib/ccache:${PATH}"
     override-build: |
       craftctl default
+
+      # Sign the kernel with the UKI key before the initrd part wraps it in
+      # the UKI. With secure boot, systemd-stub 255 loads it with the
+      # firmware LoadImage(), and U-Boot, which has no security protocol for
+      # the stub to override, checks it against db: an unsigned kernel fails
+      # with "Security violation".
+      for image in "${CRAFT_PART_INSTALL}"/vmlinuz-*; do
+        sbsign --key "${CRAFT_STAGE}/signing/uki.key" \
+          --cert "${CRAFT_STAGE}/signing/uki.pem" \
+          --output "${image}.signed" "${image}"
+        mv "${image}.signed" "${image}"
+        # vmlinuz is a hard link to the unsigned image
+        ln -f "${image}" "${CRAFT_PART_INSTALL}/vmlinuz"
+      done
 
       # Set the snap version to the kernel package version
       version="$(sed -n '1s/.*(\(.*\)).*/\1/p' \
@@ -115,8 +139,9 @@ parts:
       cp -a "${CRAFT_PART_SRC}/LICENSES" \
         "${CRAFT_PART_INSTALL}/licenses/LICENSES.linux"
     # Everything is staged so the initrd part can pick up vmlinuz-* and
-    # modules/, but the kernel image itself is not shipped as such: it ends up
-    # inside the UKI.
+    # modules/, and the fit-image part dtbs/mediatek/, but the kernel image
+    # itself is not shipped as such: it ends up inside the UKI, inside
+    # kernel.img.
     # Of the device trees the build produces for every arm64 vendor, only the
     # MediaTek ones are shipped.
     prime:
@@ -128,7 +153,8 @@ parts:
       - config-*
 
   # Provide the initrd for Ubuntu Core, packed together with the kernel image
-  # into a signed unified kernel image.
+  # into a signed unified kernel image, which the fit-image part wraps in
+  # kernel.img.
   #
   # The initrd includes important things such as snap-bootstrap which
   # orchestrates the entire Ubuntu Core installation process. The documentation
@@ -152,12 +178,9 @@ parts:
       - algif_skcipher
       # vfat mounts of the ESP name this charset
       - nls_iso8859-1
-    # snapd looks for kernel.efi on grub-managed systems and kernel.img on
-    # u-boot-managed ones.
-    organize:
-      kernel.efi: kernel.img
+    # The UKI (kernel.efi-<version>) is staged for the fit-image part, not
+    # shipped as such.
     prime:
-      - kernel.img
       - snapd-info
       - manifest-initramfs.yaml*
 
@@ -249,12 +272,14 @@ parts:
       - firmware/
       - licenses/
 
-  # Key and certificate for signing the UKI
+  # Keys and certificates for signing the kernel, the UKI and the FIT image
   signing:
     plugin: nil
     source: signing-keys/
     build-packages:
+      - ca-certificates
       - openssl
+      - wget
     override-build: |
       install -d "${CRAFT_PART_INSTALL}/signing"
 
@@ -284,12 +309,67 @@ parts:
       install -m 644 "${CRAFT_PART_INSTALL}/signing/uki.pem" \
         "${CRAFT_PART_INSTALL}/uefi.crt"
 
-    # The private key is staged, because the initrd plugin reads it from
-    # ${CRAFT_STAGE}/signing, but it is not primed. Only the certificate is, as
-    # uefi.crt, matching what the kernel team's snap ships.
+      # The FIT keys: u-boot signs the configurations of kernel.img, u-boot-img
+      # each of its images, as the U-Boot of the gadget snap requires. All of
+      # them from signing-keys/, or none, then the MediaTek example keys, which
+      # the gadget snap also uses when it is built without keys. A throwaway
+      # key would not do: U-Boot would refuse kernel.img.
+      fit_keys="u-boot.key u-boot.crt u-boot-img.key u-boot-img.crt"
+      found=0
+      for f in ${fit_keys}; do
+        if [ -r "${CRAFT_PART_SRC}/${f}" ]; then
+          found=$(( found + 1 ))
+        fi
+      done
+      if [ "${found}" -eq 4 ]; then
+        echo "Signing the FIT image with the keys of signing-keys/"
+        for f in ${fit_keys}; do
+          install -m 600 "${CRAFT_PART_SRC}/${f}" "${CRAFT_PART_INSTALL}/signing/${f}"
+        done
+      elif [ "${found}" -eq 0 ]; then
+        echo "*****************************************************************"
+        echo "* No FIT keys in signing-keys/."
+        echo "* Signing kernel.img with the MediaTek example keys: publicly"
+        echo "* known keys, not for production. See signing-keys/README.md."
+        echo "*****************************************************************"
+        url="https://gitlab.com/mediatek/aiot/rity/meta-rity/-/raw/rity-scarthgap-v26.0/meta/recipes-bsp/u-boot/files"
+        for f in ${fit_keys}; do
+          wget -q -O "${CRAFT_PART_INSTALL}/signing/${f}" "${url}/${f}"
+        done
+        chmod 600 "${CRAFT_PART_INSTALL}"/signing/u-boot*
+      else
+        echo "signing-keys/ must have all of ${fit_keys}, or none" >&2
+        exit 1
+      fi
+
+    # The private keys are staged, because the kernel, initrd and fit-image
+    # parts read them from ${CRAFT_STAGE}/signing, but they are not primed.
+    # Only the UKI certificate is, as uefi.crt, matching what the kernel team's
+    # snap ships.
     stage:
       - signing/
       - uefi.crt
     prime:
       - uefi.crt
 
+  # Provide kernel.img: a FIT image holding the UKI and the device trees of the
+  # Genio EVKs, with one configuration per gadget platform and per overlay
+  # (snap/local/fit-platforms), signed with the FIT keys. See
+  # snap/local/build-fit-image.sh.
+  fit-image:
+    after: [initrd, signing]
+    plugin: nil
+    build-packages:
+      - device-tree-compiler
+      - openssl
+      - u-boot-tools
+    override-build: |
+      kver="$(basename "${CRAFT_STAGE}"/modules/*)"
+      sh "${CRAFT_PROJECT_DIR}/snap/local/build-fit-image.sh" \
+        "${CRAFT_STAGE}/kernel.efi-${kver}" \
+        "${CRAFT_STAGE}/dtbs/mediatek" \
+        "${CRAFT_PROJECT_DIR}/snap/local/fit-platforms" \
+        "${CRAFT_STAGE}/signing" \
+        "${CRAFT_PART_INSTALL}/kernel.img"
+    prime:
+      - kernel.img
