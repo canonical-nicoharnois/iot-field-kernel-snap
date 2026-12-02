@@ -17,6 +17,10 @@ description: |
     and overlays of the FIT;
   - without, U-Boot copies the UKI out of the FIT and boots it with bootefi and
     the device tree of the firmware partition.
+  The arm64-uki platform (snapcraft pack --platform arm64-uki) ships the UKI
+  itself as kernel.img instead, as the kernel team's snap does: for gadgets
+  that boot kernel.img with bootefi only. A gadget with secure boot refuses
+  it, as its device trees are not verified.
 
   The UKI is signed, and so is the kernel inside it: the systemd-stub of the
   UKI loads the kernel through the firmware, which checks it too. The
@@ -56,8 +60,13 @@ assumes: [snapd2.72]
 
 license: "GPL-2.0 AND GPL-3.0 AND CC-BY-SA-4.0"
 
+# arm64: kernel.img is the FIT image holding the UKI. arm64-uki: kernel.img
+# is the UKI (legacy layout of the kernel team's snap).
 platforms:
   arm64:
+    build-on: [amd64, arm64]
+    build-for: [arm64]
+  arm64-uki:
     build-on: [amd64, arm64]
     build-for: [arm64]
 
@@ -355,7 +364,7 @@ parts:
   # Provide kernel.img: a FIT image holding the UKI and the device trees of the
   # Genio EVKs, with one configuration per gadget platform and per overlay
   # (snap/local/fit-platforms), signed with the FIT keys. See
-  # snap/local/build-fit-image.sh.
+  # snap/local/build-fit-image.sh. With the arm64-uki platform, the UKI itself.
   fit-image:
     after: [initrd, signing]
     plugin: nil
@@ -365,11 +374,16 @@ parts:
       - u-boot-tools
     override-build: |
       kver="$(basename "${CRAFT_STAGE}"/modules/*)"
-      sh "${CRAFT_PROJECT_DIR}/snap/local/build-fit-image.sh" \
-        "${CRAFT_STAGE}/kernel.efi-${kver}" \
-        "${CRAFT_STAGE}/dtbs/mediatek" \
-        "${CRAFT_PROJECT_DIR}/snap/local/fit-platforms" \
-        "${CRAFT_STAGE}/signing" \
-        "${CRAFT_PART_INSTALL}/kernel.img"
+      if [ "${CRAFT_PLATFORM}" = arm64-uki ]; then
+        install -m 644 "${CRAFT_STAGE}/kernel.efi-${kver}" \
+          "${CRAFT_PART_INSTALL}/kernel.img"
+      else
+        sh "${CRAFT_PROJECT_DIR}/snap/local/build-fit-image.sh" \
+          "${CRAFT_STAGE}/kernel.efi-${kver}" \
+          "${CRAFT_STAGE}/dtbs/mediatek" \
+          "${CRAFT_PROJECT_DIR}/snap/local/fit-platforms" \
+          "${CRAFT_STAGE}/signing" \
+          "${CRAFT_PART_INSTALL}/kernel.img"
+      fi
     prime:
       - kernel.img
